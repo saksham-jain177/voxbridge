@@ -1,229 +1,81 @@
-# VoxBridge – Voice-Pipeline Prototype  
-A zero-cost, open-source voice-pipeline meant to showcase: noise-suppression & echo cancellation, multi-language ASR, domain-specific transcript correction, custom-voice TTS, telephony integration, and full observability.  
+# VoxBridge
 
-## 🧭 What this project does  
-This prototype glues together the following capabilities:  
-- Accepts live **telephony input** (via a local Asterisk PBX + soft-phone) or uploaded audio file.  
-- Applies **audio DSP** (noise suppression, echo cancellation) for cleaner audio.  
-- Performs **multi-language ASR** (e.g., English / Hindi / Spanish) using open-source models.  
-- Performs a **domain-specific transcript correction** step using a locally-hosted LLM (e.g., via Ollama or Hugging Face).  
-- Generates **custom-voice TTS** (via e.g., Coqui TTS) in the same or multiple languages.  
-- Returns audio output either into the telephony loop or as a downloadable file.  
-- Exposes **metrics** (latency, throughput, error rates, model inference times) via Prometheus & displays in Grafana.  
+VoxBridge is a reference voice pipeline that keeps the full stack local: clean the audio, run ASR, fix
+domain-specific terms, synthesize speech again, and monitor every stage. The system is intentionally
+modular so each block (DSP/ASR/LLM/TTS) can be swapped without rewriting the API surface.
 
+## Capabilities
 
-## 🏗 Architecture Overview  
-    
-    Audio Source (Softphone / File)
-    ↓
-    Asterisk PBX (SIP) → AGI / REST hook
-    ↓
-    DSP Module (Noise suppression + Echo cancel)
-    ↓
-    ASR Module (multi-language) → Transcript
-    ↓
-    Language Detection (branching if needed)
-    ↓
-    LLM Post-Correction Module (domain adaptation)
-    ↓
-    TTS Module (custom voice) → Output Audio
-    ↓
-    Return to Asterisk / File Download
+- Telephony input (Asterisk PBX or file uploads) with optional DSP preprocessing (RNNoise).
+- Multilingual speech recognition via Whisper with language detection hooks.
+- Transcript correction through Ollama (local) or OpenRouter (cloud) models.
+- Text-to-speech through Coqui TTS with automatic fallback to lighter engines.
+- Prometheus/Grafana metrics for latency, accuracy, and per-stage timing.
 
-Additionally:  
-- Metrics export at each stage (latency, model inference time, errors) → scraped by Prometheus → visualised in Grafana.  
-- Configuration allowing alternative back-ends (e.g., swapped ASR model or cloud telephony) if scaled later.  
+## Architecture
 
-## 🧰 Tech Stack & Alternatives  
-- **ASR**: Whisper (via `whisper.cpp` or `openai/whisper` locally) or VOSK / Wav2Vec2 (Hugging Face).  
-- **LLM post-correction**: Ollama (local), or Hugging Face small Llama-style model.  
-- **TTS / custom voice**: Coqui TTS (voice cloning recipe).  
-- **DSP**: RNNoise + optional WebRTC-AEC.  
-- **Telephony**: Asterisk (local). Example soft-phone: Zoiper / Linphone. Alternative: Twilio (cloud) if you want to mention.  
-- **Backend API**: FastAPI + Uvicorn (Python).  
-- **Metrics**: `prometheus_client` (Python) → Prometheus + Grafana (Docker Compose).  
-- **Containerisation / orchestration**: Docker / Docker-Compose optional but recommended for consistency.  
+```
+Softphone / File → Asterisk (SIP) → DSP → ASR → LLM Correction → TTS → Output Audio
+                                               ↘ metrics → Prometheus → Grafana
+```
 
-## 🚀 Quick Start Checklist
+All stages execute inside `api/app.py`. DSP/ASR/LLM/TTS live in their respective modules and are
+imported dynamically, so missing dependencies degrade gracefully.
 
-1. **Sanity check the environment**
+## Quick Start
+
+1. Create a Python environment and install deps:
+   ```bash
+   python -m venv venv && source venv/bin/activate  # Windows: venv\Scripts\activate
+   pip install -r requirements.txt
+   ```
+2. (Optional) Run health checks & sample generation:
    ```bash
    python scripts/quick_test.py
-   ```
-   This script verifies Python deps, running services (API / Prometheus / Grafana) and ensures Ollama + models are reachable.
-
-2. **Generate sample audio (or record your own)**
-   ```bash
    python scripts/create_test_audio.py
    ```
-   The script drops `test_voice_*.wav` and matching reference transcripts under `test_audio/`.
+3. Start the stack: `docker compose up -d` (API @ 8000, Streamlit @ 8501, Prometheus @ 9090, Grafana @ 3000).
+   - Manual alternative: run `uvicorn api.app:app`, `streamlit run streamlit_app.py`, and `docker compose up -d prometheus grafana`.
+4. Open the UI at http://localhost:8501, upload audio, pick a pipeline action, and inspect results in Grafana.
 
-3. **Start the monitoring stack (one time)**
-   ```bash
-   docker-compose up -d prometheus grafana
-   ```
-   Grafana: http://localhost:3000 (admin / admin). Prometheus: http://localhost:9090.
+## Telephony / Asterisk
 
-4. **Launch services (choose one):**
-   
-   **Option A: Docker Compose (recommended - everything containerized)**
-   ```bash
-   docker-compose up -d
-   ```
-   This starts: API (localhost:8000), Streamlit UI (localhost:8501), Prometheus (9090), Grafana (3000).  
-   > 🔎 Note: Service names like `voxbridge-api` are only resolvable *inside* the Docker network. When using your browser or curl from the host, always use `http://localhost:<port>`.
-   
-   **Option B: Manual**
-   ```bash
-   # Terminal 1: API
-   uvicorn api.app:app --host 0.0.0.0 --port 8000
-   # Terminal 2: Monitoring (if not using docker-compose for full stack)
-   docker-compose up -d prometheus grafana
-   # Terminal 3: Streamlit UI
-   streamlit run streamlit_app.py
-   ```
+`asterisk/` contains a sample dialplan (`extensions.conf`) and helper script (`agi_bridge.py`).
 
-5. **Open Streamlit UI:** http://localhost:8501
-   - Upload audio or use sample files
-   - View transcripts and metrics
-   - Access Grafana/Prometheus links
+1. Install Asterisk locally and configure a SIP extension (e.g., 100).
+2. Point the extension’s AGI/REST call to `http://localhost:8000/process_audio`.
+3. Use a softphone such as Zoiper or Linphone to dial the extension. The call audio is sent through the
+   VoxBridge pipeline and the synthesized audio is played back into the call.
 
-6. **Follow the detailed walkthrough**
-   - **[TESTING_GUIDE.md](TESTING_GUIDE.md)** covers every step (audio prep, curl commands, Grafana import, troubleshooting).
+You can swap Asterisk for cloud telephony (Twilio, etc.) by hitting the same REST endpoints.
 
-## 🚀 How to Run the MVP  
-1. Clone this repository.  
-   ```bash
-   git clone https://github.com/your-org/voxbridge.git
-   cd voxbridge
+## Observability
 
-2. Install prerequisites (Python, docker, Asterisk, models etc).
-   ```bash    
-    pip install -r requirements.txt
+- Prometheus target: `http://localhost:8000/metrics`
+- Grafana dashboard: `monitoring/grafana/dashboard.json`
+- Metrics exported: request counts, latency histograms, per-stage timings, WER/SNR placeholders.
 
-3. Start metrics stack (optional but recommended).
-   ```bash
-   docker-compose up -d prometheus grafana
+## Project Layout
 
-4. Configure and start Asterisk PBX locally (see asterisk/README.md). Define extension (e.g., 100) which calls AGI or REST to http://localhost:8000/process_audio.
+```
+api/          FastAPI app + metrics registry
+asr/          Whisper + language detection helpers
+asterisk/     Dialplan samples and AGI bridge
+correction/   LLM correction adapters
+dsp/          Noise suppression utilities
+tts/          Coqui + fallback TTS implementations
+monitoring/   Prometheus & Grafana configuration
+scripts/      Utility scripts (quick test, sample audio)
+streamlit_app.py  Self-serve UI
+```
 
-5. Run the FastAPI server (see quick-start step 4).
+## Next Steps
 
-6. Use your soft-phone to call the configured extension (100), or send curl requests as below:
-   ```bash
-   # Health
-   curl http://localhost:8000/health
+- Swap model backends (e.g., Whisper size, Hugging Face ASR, different LLMs) by editing the respective
+  module and updating environment variables.
+- Introduce queuing/background workers if telephony concurrency is required.
+- Extend Prometheus metrics with WER/SNR calculations once reference transcripts are supplied.
 
-   # Transcribe + correct. domain_terms is optional and helps the LLM bias toward jargon.
-   curl -X POST \
-        -F "file=@test_audio/test_voice_1.wav" \
-        -F "domain_terms=ACME,condition" \
-        http://localhost:8000/transcribe_and_correct
+## License
 
-   # Full pipeline (returns synthesized WAV)
-   curl -X POST \
-        -F "file=@test_audio/test_voice_1.wav" \
-        -F "domain_terms=ACME,condition" \
-        http://localhost:8000/process_audio \
-        -o test_audio/output.wav
-   ```
-
-7. Open Grafana (http://localhost:3000) → “+” → **Import** → select `monitoring/grafana/dashboard.json`, pick the `Prometheus` datasource and you should immediately see request, latency, stage timing, WER and SNR panels update. Use Prometheus targets page to confirm `voxbridge-api` is **UP**.
-
-> 📘 `domain_terms` is a comma-separated list (no spaces needed) of phrases you want the correction model to treat as authoritative (product names, drug names, acronyms, etc.). Leave it blank if you do not need custom vocab.
-
-📦 Directory Structure (high-level)
-
-    ├── asterisk/
-    │   ├── extensions.conf
-    │   └── agi_bridge.py
-    ├── dsp/
-    │   ├── rnnoise_proc.py
-    │   └── before_after_examples/
-    ├── asr/
-    │   ├── whisper_wrapper.py
-    │   └── language_detection.py
-    ├── correction/
-    │   ├── llm_corrector.py
-    │   └── test_data/
-    ├── tts/
-    │   ├── coqui_train.sh
-    │   └── synthesize.py
-    ├── api/
-    │   ├── app.py
-    │   └── metrics.py
-    ├── monitoring/
-    │   ├── prometheus.yml
-    │   └── grafana/dashboard.json
-    ├── README.md
-    └── docker-compose.yml
-
-## 🔧 Where to go next?
-
-- **CLI today, UI tomorrow:** the fastest path is curl / PowerShell (`scripts/test_api.ps1`). For a lightweight UI, add a small FastAPI/Streamlit/Next.js front-end that lets users upload WAVs, choose a `domain_terms` preset, and play the synthesized reply directly in the browser.
-- **Model flexibility:** swap Whisper size via `model_name` arguments, point `LLM_MODEL` env var to a different Ollama model, or fall back to VOSK / Transformers depending on hardware.
-- **Queueing & background jobs:** wrap pipeline invocation with Celery/RQ if you need to handle concurrent telephony calls or long-running DSP jobs.
-- **Telemetry:** current dashboard tracks latency, WER and SNR. Extend Prometheus with per-language labels, pipeline success/error ratios, and Alertmanager rules for SLA breaches.
-- **Data retention:** store transcripts + audio blobs under `storage/` or external object store, then surface them in Grafana or a simple admin UI for audits.
-
-## 📋 Evaluation & Demo Notes
-
-- Choose a short **noisy audio sample** with **domain-specific terminology**.  
-- Capture the following outputs for evaluation:  
-  1. **Raw transcript** (ASR output before correction)  
-  2. **Corrected transcript** (after LLM domain correction)  
-  3. **Synthesized custom voice audio** (from TTS)  
-  4. **Metrics screenshot** (from Prometheus/Grafana dashboard)  
-
-- Include **spectrograms (before vs after DSP)** to visualize noise suppression results.  
-- Compute simple **WER (Word Error Rate)** before and after LLM correction to quantify improvement.  
-- Provide a concise **“How to Demo” script**:  
-  - Initiate a soft-phone call or upload a file  
-  - Speak a predefined phrase containing domain terms  
-  - Observe: DSP → ASR → LLM correction → TTS → playback  
-  - Display Grafana metrics panel for latency and accuracy  
-
----
-
-## 🌐 Hosting & Deployment
-
-### Grafana/Prometheus Hosting Options
-
-**Free Options:**
-- **Grafana Cloud (Free Tier):** 10,000 metrics, 50GB logs, 14-day retention
-  - Sign up at https://grafana.com/auth/sign-up/create-user
-  - Replace local Prometheus with Grafana Cloud endpoint
-  - Update `monitoring/prometheus.yml` to use remote_write
-- **Self-hosted:** Deploy docker-compose stack to cloud (Railway, Render, Fly.io)
-  - Expose Grafana port publicly (use authentication!)
-  - Or embed Grafana iframe in Streamlit UI (requires public access)
-
-**For Production:**
-- Use Grafana Cloud for managed metrics
-- Or deploy self-hosted Prometheus + Grafana with proper auth
-- Embed Grafana dashboards in your UI using iframe (requires public Grafana URL)
-
-### Streamlit Cloud Hosting (Free)
-
-Deploy Streamlit UI to Streamlit Cloud:
-1. Push code to GitHub
-2. Connect repo at https://share.streamlit.io
-3. Set environment variables:
-   - `VOXBRIDGE_API_URL`: Your deployed API URL
-   - `GRAFANA_URL`: Your Grafana URL (if public)
-   - `PROMETHEUS_URL`: Your Prometheus URL (if public)
-
-## 🎯 Alternatives & Scaling Notes
-
-- **Telephony:** Replace local Asterisk with **Twilio** for cloud-based telephony integration *(note: adds minor cost)*.  
-- **ASR:** Replace **local Whisper** with **commercial APIs** (e.g., Deepgram, AssemblyAI) for improved accuracy.  
-- **LLM:** Use **Hugging Face Inference API** or a **cloud-hosted backend** if local resources are insufficient.  
-- **TTS:** Substitute **Coqui TTS** with **Google, AWS, or Azure TTS** for faster, multi-voice options.  
-- **Metrics:** Integrate **Prometheus Alertmanager** for alerts and **ELK (Elasticsearch + Logstash + Kibana)** for richer log analysis in production setups.  
-
----
-
-## 📄 License
-
-**MIT License** — free for personal and commercial use.  
-Contributions, forks, and extensions are welcome.  
+MIT License. Contributions are welcome.

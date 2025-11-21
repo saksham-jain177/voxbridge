@@ -22,9 +22,10 @@ requests==2.31.0
 # For Ollama integration
 # For HuggingFace: transformers, torch (install based on needs)
 
-# TTS - Coqui TTS
-# TTS==0.22.0  # Uncomment when ready to use Coqui TTS
-# torch>=1.13.0  # Required for TTS
+# TTS - Coqui TTS (requires torch/torchaudio). The wheel pulls CPU builds by default.
+TTS==0.22.0
+torch==2.1.0
+torchaudio==2.1.0
 
 # DSP - RNNoise
 # rnnoise-python or build from source (see dsp/README.md)
@@ -33,6 +34,7 @@ requests==2.31.0
 python-dotenv==1.0.0
 pydantic==2.5.0
 pydantic-settings==2.1.0
+cachetools==5.3.2
 
 # Evaluation
 jiwer==3.0.3  # For WER computation

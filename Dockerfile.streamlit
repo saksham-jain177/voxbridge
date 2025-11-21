@@ -4,13 +4,15 @@ WORKDIR /app
 
 # Install system dependencies
 RUN apt-get update && apt-get install -y \
+    ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Streamlit and Python dependencies used by the UI
 RUN pip install --no-cache-dir \
     streamlit==1.28.0 \
     requests==2.31.0 \
-    python-dotenv==1.0.0
+    python-dotenv==1.0.0 \
+    pydub==0.25.1
 
 # Copy Streamlit app
 COPY streamlit_app.py .

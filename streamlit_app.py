@@ -7,10 +7,12 @@ import requests
 import json
 import os
 import re
+from io import BytesIO
 from pathlib import Path
-from typing import Optional, List, Dict
+from typing import Optional, List, Dict, Tuple
 import time
 from dotenv import load_dotenv
+from pydub import AudioSegment
 
 load_dotenv()
 
@@ -45,6 +47,8 @@ if "summary_text" not in st.session_state:
     st.session_state.summary_text = None
 if "tts_audio" not in st.session_state:
     st.session_state.tts_audio = None
+if "mp3_conversion_status" not in st.session_state:
+    st.session_state.mp3_conversion_status = None
 PROCESSING_MODES = {
     "🔍 Transcribe & Correct": "transcribe",
     "🎵 Full Pipeline (DSP → ASR → Correction → TTS)": "full"
@@ -124,6 +128,26 @@ def detect_sensitive_content(text: str) -> Optional[str]:
         if pattern.search(text):
             return label
     return None
+
+
+def convert_audio_to_wav(audio_bytes: bytes, filename: str) -> Tuple[bytes, str]:
+    """Convert uploaded audio to WAV for API compatibility."""
+    suffix = Path(filename).suffix.lower()
+    if suffix == ".wav":
+        st.session_state.mp3_conversion_status = None
+        return audio_bytes, filename
+
+    try:
+        audio = AudioSegment.from_file(BytesIO(audio_bytes))
+        buffer = BytesIO()
+        audio.export(buffer, format="wav")
+        buffer.seek(0)
+        new_name = f"{Path(filename).stem}.wav"
+        st.session_state.mp3_conversion_status = f"Converted {filename} to {new_name}."
+        return buffer.read(), new_name
+    except Exception as exc:
+        st.session_state.mp3_conversion_status = f"Could not convert {filename}; sending as-is ({exc})."
+        return audio_bytes, filename
 
 
 def fetch_openrouter_models(api_key: str) -> List[Dict]:
@@ -251,9 +275,9 @@ def render_transcription_result(result: Dict, llm_backend: str, llm_model: Optio
     with col2:
         st.subheader("✨ LLM Explanation")
         st.text_area("Corrected Transcript", corrected_text, height=150, key="corrected_display", disabled=True)
-        if explanation:
-            st.markdown("**Why these edits?**")
-            st.info(explanation)
+        explanation_text = explanation or "LLM returned no narrative; only structural fixes were applied."
+        st.markdown("**Why these edits?**")
+        st.info(explanation_text)
 
     col_a, col_b, col_c = st.columns(3)
     with col_a:
@@ -264,7 +288,7 @@ def render_transcription_result(result: Dict, llm_backend: str, llm_model: Optio
         st.metric("Edits", len(changes))
 
     if raw_text.strip() and corrected_text.strip() and raw_text.strip().lower() == corrected_text.strip().lower():
-        st.info("Raw and corrected transcripts are identical. Summaries can add clarity.")
+        st.info("No wording changes were needed, but you can still generate summaries or audio output.")
 
     summary_backend = "ollama" if llm_backend == "Ollama (Local)" else "openrouter"
     requires_cloud_key = summary_backend == "openrouter"
@@ -558,13 +582,14 @@ tab1, tab2, tab3 = st.tabs(["🎤 Process Audio", "📊 Metrics", "ℹ️ About"
 with tab1:
     st.header("Upload Audio or Use Sample")
     
-    # Audio source selection
     audio_source = st.radio(
         "Choose audio source:",
-        ["Use Sample Audio", "Upload Your Own", "Record Voice"],
+        ["Use Sample Audio", "Upload Audio"],
         horizontal=True,
         disabled=st.session_state.processing
     )
+
+    st.caption("Need to record on the fly? Use your device's recorder, save the file (mp3, m4a, etc.), and upload it here. We'll convert to WAV automatically.")
     
     audio_file = None
     audio_name = None
@@ -585,37 +610,21 @@ with tab1:
             st.success(f"✓ Loaded sample: {sample_file}")
         else:
             st.warning(f"Sample file not found: {sample_file}")
-    
-    elif audio_source == "Upload Your Own":
+    else:
         uploaded_file = st.file_uploader(
-            "Upload WAV file",
-            type=["wav", "mp3", "flac"],
-            help="Upload an audio file to process",
+            "Upload audio file",
+            type=["wav", "mp3", "flac", "m4a", "ogg"],
+            help="We'll normalize formats to WAV behind the scenes",
             disabled=st.session_state.processing
         )
         if uploaded_file:
-            audio_file = uploaded_file.read()
-            audio_name = uploaded_file.name
-    
-    else:  # Record Voice
-        st.info("🎤 **Voice Recording**")
-        st.caption("💡 **Note:** Streamlit doesn't support direct microphone recording in the browser. Please:")
-        st.caption("1. Record audio using your device's voice recorder (Windows Voice Recorder, etc.)")
-        st.caption("2. Save as WAV file")
-        st.caption("3. Switch to 'Upload Your Own' and upload the file")
-        
-        # Alternative: Use file uploader with accept audio
-        uploaded_audio = st.file_uploader(
-            "Or upload a recorded audio file",
-            type=["wav", "mp3", "flac", "m4a"],
-            help="Record audio externally and upload here",
-            disabled=st.session_state.processing,
-            key="recorded_audio"
-        )
-        if uploaded_audio:
-            audio_file = uploaded_audio.read()
-            audio_name = uploaded_audio.name
-            st.success(f"✓ Audio file loaded: {audio_name}")
+            with st.spinner("Converting to WAV if needed..."):
+                audio_bytes = uploaded_file.read()
+                converted_bytes, converted_name = convert_audio_to_wav(audio_bytes, uploaded_file.name)
+                audio_file = converted_bytes
+                audio_name = converted_name
+            if st.session_state.mp3_conversion_status:
+                st.info(st.session_state.mp3_conversion_status)
     
     # Process buttons
     if audio_file and not st.session_state.processing:
@@ -780,32 +789,14 @@ with tab2:
 
 with tab3:
     st.header("ℹ️ About VoxBridge")
-    
-    st.markdown("""
-    ### What is VoxBridge?
-    
-    VoxBridge is a zero-cost, open-source voice pipeline prototype that demonstrates:
-    
-    - **🎵 DSP**: Noise suppression and echo cancellation using RNNoise
-    - **🗣️ ASR**: Multi-language speech recognition using Whisper
-    - **🤖 LLM Correction**: Domain-specific transcript correction using Ollama or OpenRouter
-    - **🔊 TTS**: Custom voice text-to-speech using Coqui TTS
-    - **📞 Telephony**: Asterisk PBX integration (planned - not yet implemented)
-    - **📊 Observability**: Full metrics via Prometheus & Grafana
-    
-    ### LLM Backends
-    
-    - **Ollama (Local)**: Free, runs locally. Requires Ollama installed.
-    - **OpenRouter (Cloud)**: 10 requests/day free tier. Requires API key from https://openrouter.ai
-    
-    ### How to Use
-    
-    1. **Start the API**: `uvicorn api.app:app --host 0.0.0.0 --port 8000`
-    2. **Or use Docker**: `docker-compose up -d`
-    3. **Access UI**: http://localhost:8501
-    
-    ### Domain Terms
-    
-    Domain terms help the LLM correction step recognize domain-specific terminology.
-    For example: `ACME,condition,patient` helps correct medical terms correctly.
-    """)
+    st.markdown(
+        """
+        VoxBridge keeps the full speech chain local:
+        - **DSP → ASR → LLM correction → TTS** in one FastAPI service
+        - **Metrics** exported via Prometheus/Grafana for latency + quality tracking
+        - **Telephony** support via the sample Asterisk dialplan hitting `/process_audio`
+
+        Try it quickly: start `docker compose up -d`, open this UI, process a file, then peek at Grafana.
+        When you're ready for phones, point a SIP extension (Zoiper/Linphone) at the same API.
+        """
+    )

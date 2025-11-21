@@ -5,14 +5,18 @@ Main API orchestrating the voice pipeline: DSP -> ASR -> LLM Correction -> TTS
 import os
 import tempfile
 import time
+import hashlib
 from pathlib import Path
-from typing import Optional, List
+from typing import Optional, List, Dict
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, File, UploadFile, Form, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 from dotenv import load_dotenv
+
+from cachetools import TTLCache
+from threading import Lock
 
 load_dotenv()
 
@@ -60,9 +64,38 @@ class CorrectionRequest(BaseModel):
     domain_terms: Optional[List[str]] = []
 
 
+TRANSCRIPTION_CACHE: TTLCache = TTLCache(maxsize=64, ttl=600)
+TTS_CACHE: TTLCache = TTLCache(maxsize=32, ttl=600)
+CACHE_LOCK = Lock()
+
+
+def _parse_domain_terms(terms: Optional[str]) -> List[str]:
+    if not terms:
+        return []
+    return [t.strip() for t in terms.split(",") if t.strip()]
+
+
+def _build_cache_key(
+    audio_hash: str,
+    domain_terms: List[str],
+    llm_backend: Optional[str],
+    llm_model: Optional[str]
+) -> str:
+    normalized_terms = ",".join(sorted({term.lower() for term in domain_terms})) if domain_terms else ""
+    backend = (llm_backend or "ollama").lower()
+    model = (llm_model or "").lower()
+    return f"{audio_hash}|{backend}|{model}|{normalized_terms}"
+
+
 def _resolve_openrouter_key(provided: Optional[str]) -> Optional[str]:
     """Resolve OpenRouter API key from explicit value, env var, or None."""
     return provided or os.getenv("OPENROUTER_API_KEY")
+
+
+def _audio_response(audio_bytes: bytes, filename: str = "output.wav") -> Response:
+    """Return WAV audio as HTTP response."""
+    headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+    return Response(content=audio_bytes, media_type="audio/wav", headers=headers)
 
 
 @asynccontextmanager
@@ -127,76 +160,104 @@ async def process_audio(
     active_requests.inc()
 
     try:
-        # Parse domain terms
-        terms = []
-        if domain_terms:
-            terms = [t.strip() for t in domain_terms.split(",") if t.strip()]
+        content = await file.read()
+        audio_hash = hashlib.sha256(content).hexdigest()
+        terms = _parse_domain_terms(domain_terms)
+        backend = (llm_backend or "ollama").lower()
+        model = llm_model
+        cache_key = _build_cache_key(audio_hash, terms, backend, model)
 
-        # Save uploaded file temporarily
+        with CACHE_LOCK:
+            cached_audio = TTS_CACHE.get(cache_key)
+        if cached_audio:
+            latency = time.time() - start_time
+            request_latency_seconds.labels(endpoint="/process_audio").observe(latency)
+            active_requests.dec()
+            return _audio_response(cached_audio)
+
         with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as tmp_input:
-            content = await file.read()
             tmp_input.write(content)
             tmp_input_path = tmp_input.name
 
         output_path = None
         try:
-            # Stage 1: DSP
-            if process_audio_dsp:
-                stage_start = time.time()
-                dsp_output = process_audio_dsp(tmp_input_path)
-                pipeline_stage_inference_seconds.labels(stage="dsp").observe(
-                    time.time() - stage_start
-                )
-                audio_path = dsp_output
-            else:
-                audio_path = tmp_input_path
+            with CACHE_LOCK:
+                cached_transcription = TRANSCRIPTION_CACHE.get(cache_key)
 
-            # Stage 2: ASR
-            if transcribe_audio:
-                stage_start = time.time()
-                raw_transcript = transcribe_audio(audio_path)
-                pipeline_stage_inference_seconds.labels(stage="asr").observe(
-                    time.time() - stage_start
-                )
+            if cached_transcription:
+                transcription_payload = cached_transcription
+                raw_transcript = transcription_payload.get("raw_transcript", "")
+                corrected_transcript = transcription_payload.get("corrected_transcript", raw_transcript)
+                detected_lang = transcription_payload.get("detected_language", "unknown")
             else:
-                raw_transcript = "[ASR module not available]"
-
-            # Stage 3: Language Detection
-            if detect_language:
-                detected_lang = detect_language(audio_path)
-            else:
-                detected_lang = "unknown"
-
-            # Stage 4: LLM Correction
-            if correct_transcript:
-                stage_start = time.time()
-                backend = (llm_backend or "ollama").lower()
-                model = llm_model
-                resolved_key = _resolve_openrouter_key(openrouter_api_key)
-                if backend == "openrouter" and not resolved_key:
-                    raise HTTPException(
-                        status_code=400,
-                        detail="OPENROUTER_API_KEY is required for OpenRouter requests"
+                # Stage 1: DSP
+                if process_audio_dsp:
+                    stage_start = time.time()
+                    dsp_output = process_audio_dsp(tmp_input_path)
+                    pipeline_stage_inference_seconds.labels(stage="dsp").observe(
+                        time.time() - stage_start
                     )
+                    audio_path = dsp_output
+                else:
+                    audio_path = tmp_input_path
 
-                corrected_result = correct_transcript(
-                    raw_transcript,
-                    terms,
-                    backend=backend,
-                    model_name=model,
-                    openrouter_api_key=resolved_key if backend == "openrouter" else None
-                )
-                pipeline_stage_inference_seconds.labels(stage="llm").observe(
-                    time.time() - stage_start
-                )
-                corrected_transcript = corrected_result.get("corrected_transcript", raw_transcript)
-            else:
-                corrected_transcript = raw_transcript
+                # Stage 2: ASR
+                if transcribe_audio:
+                    stage_start = time.time()
+                    raw_transcript = transcribe_audio(audio_path)
+                    pipeline_stage_inference_seconds.labels(stage="asr").observe(
+                        time.time() - stage_start
+                    )
+                else:
+                    raw_transcript = "[ASR module not available]"
+
+                # Stage 3: Language Detection
+                if detect_language:
+                    detected_lang = detect_language(audio_path)
+                else:
+                    detected_lang = "unknown"
+
+                # Stage 4: LLM Correction
+                if correct_transcript:
+                    stage_start = time.time()
+                    resolved_key = _resolve_openrouter_key(openrouter_api_key)
+                    if backend == "openrouter" and not resolved_key:
+                        raise HTTPException(
+                            status_code=400,
+                            detail="OPENROUTER_API_KEY is required for OpenRouter requests"
+                        )
+
+                    corrected_result = correct_transcript(
+                        raw_transcript,
+                        terms,
+                        backend=backend,
+                        model_name=model,
+                        openrouter_api_key=resolved_key if backend == "openrouter" else None
+                    )
+                    pipeline_stage_inference_seconds.labels(stage="llm").observe(
+                        time.time() - stage_start
+                    )
+                    corrected_transcript = corrected_result.get("corrected_transcript", raw_transcript)
+                else:
+                    corrected_result = {}
+                    corrected_transcript = raw_transcript
+
+                transcription_payload = {
+                    "raw_transcript": raw_transcript,
+                    "corrected_transcript": corrected_transcript,
+                    "detected_language": detected_lang,
+                    "changes": corrected_result.get("changes", []),
+                    "explanation": corrected_result.get("explanation", ""),
+                    "safety_flag": corrected_result.get("safety_flag", False)
+                }
+
+                with CACHE_LOCK:
+                    TRANSCRIPTION_CACHE[cache_key] = transcription_payload
 
             # Stage 5: TTS
             if synthesize_text:
                 stage_start = time.time()
-                output_path = synthesize_text(corrected_transcript, detected_lang)
+                output_path = synthesize_text(corrected_transcript, transcription_payload.get("detected_language", "unknown"))
                 pipeline_stage_inference_seconds.labels(stage="tts").observe(
                     time.time() - stage_start
                 )
@@ -208,14 +269,14 @@ async def process_audio(
 
             # Return synthesized audio
             if output_path and os.path.exists(output_path):
+                with open(output_path, "rb") as audio_file:
+                    audio_bytes = audio_file.read()
+                with CACHE_LOCK:
+                    TTS_CACHE[cache_key] = audio_bytes
                 latency = time.time() - start_time
                 request_latency_seconds.labels(endpoint="/process_audio").observe(latency)
                 active_requests.dec()
-                return FileResponse(
-                    output_path,
-                    media_type="audio/wav",
-                    filename="output.wav"
-                )
+                return _audio_response(audio_bytes)
             else:
                 raise HTTPException(status_code=500, detail="TTS output not generated")
 
@@ -246,14 +307,29 @@ async def transcribe_and_correct(
     active_requests.inc()
 
     try:
-        # Parse domain terms
-        terms = []
-        if domain_terms:
-            terms = [t.strip() for t in domain_terms.split(",") if t.strip()]
+        content = await file.read()
+        audio_hash = hashlib.sha256(content).hexdigest()
+        terms = _parse_domain_terms(domain_terms)
+        backend = (llm_backend or "ollama").lower()
+        model = llm_model
+        cache_key = _build_cache_key(audio_hash, terms, backend, model)
 
-        # Save uploaded file temporarily
+        with CACHE_LOCK:
+            cached_transcription = TRANSCRIPTION_CACHE.get(cache_key)
+        if cached_transcription:
+            latency = time.time() - start_time
+            request_latency_seconds.labels(endpoint="/transcribe_and_correct").observe(latency)
+            active_requests.dec()
+            response_payload = {
+                **cached_transcription,
+                "wer_before": None,
+                "wer_after": None,
+                "latency_seconds": latency,
+                "cache_hit": True
+            }
+            return JSONResponse(response_payload)
+
         with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as tmp_input:
-            content = await file.read()
             tmp_input.write(content)
             tmp_input_path = tmp_input.name
 
@@ -307,6 +383,8 @@ async def transcribe_and_correct(
             )
             corrected_transcript = corrected_result.get("corrected_transcript", raw_transcript)
             changes = corrected_result.get("changes", [])
+            explanation = corrected_result.get("explanation", "")
+            safety_flag = corrected_result.get("safety_flag", False)
 
             # Compute WER if reference available (optional)
             wer_before_val = None
@@ -320,15 +398,23 @@ async def transcribe_and_correct(
             request_latency_seconds.labels(endpoint="/transcribe_and_correct").observe(latency)
             active_requests.dec()
 
-            return JSONResponse({
+            response_payload = {
                 "raw_transcript": raw_transcript,
                 "corrected_transcript": corrected_transcript,
                 "detected_language": detected_lang,
                 "changes": changes,
+                "explanation": explanation,
+                "safety_flag": safety_flag,
                 "wer_before": wer_before_val,
                 "wer_after": wer_after_val,
-                "latency_seconds": latency
-            })
+                "latency_seconds": latency,
+                "cache_hit": False
+            }
+
+            with CACHE_LOCK:
+                TRANSCRIPTION_CACHE[cache_key] = response_payload
+
+            return JSONResponse(response_payload)
 
         finally:
             if os.path.exists(tmp_input_path):
