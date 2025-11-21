@@ -1,0 +1,90 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+venv/
+env/
+ENV/
+.venv/
+.venv
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Project specific
+*.wav
+*.mp3
+*.flac
+*.ogg
+models/
+checkpoints/
+*.pth
+*.pt
+*.onnx
+*.pb
+voice_samples/
+*.log
+
+# Test scripts (replaced by Streamlit UI)
+scripts/test_api.ps1
+
+# Streamlit
+.streamlit/
+streamlit_cache/
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment variables
+.env
+.env.local
+
+# Test audio (keep directory, ignore contents)
+test_audio/*.wav
+test_audio/*.m4a
+test_audio/*.mp3
+!test_audio/.gitkeep
+
+# Evaluation artifacts (keep structure, ignore large files)
+eval/sample_noisy/*.wav
+eval/test_*.wav
+!eval/sample_noisy/.gitkeep
+
+# Demo assets (keep structure)
+demo/*.wav
+demo/*.png
+!demo/.gitkeep
+
+# Asterisk
+asterisk/logs/
+asterisk/spool/
+
+# Monitoring data
+monitoring/data/

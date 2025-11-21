@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+env/
+ENV/
+.venv/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Project specific - exclude test files and large artifacts
+test_audio/*.wav
+test_audio/*.m4a
+test_audio/*.mp3
+*.log
+models/
+checkpoints/
+
+# Git
+.git/
+.gitignore
+
+# Documentation (optional - can include if needed)
+# *.md
+
+# Docker
+Dockerfile
+.dockerignore
+docker-compose.yml
+
+# CI/CD
+.github/
+

@@ -1,0 +1,37 @@
+# Prometheus configuration for VoxBridge
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    cluster: 'voxbridge'
+    environment: 'local'
+
+# Alertmanager configuration (optional)
+# alerting:
+#   alertmanagers:
+#     - static_configs:
+#         - targets:
+#           - alertmanager:9093
+
+# Load rules once and periodically evaluate them
+rule_files:
+  # - "alerts.yml"
+
+# Scrape configurations
+scrape_configs:
+  # VoxBridge API metrics
+  - job_name: 'voxbridge-api'
+    static_configs:
+      # When running in Docker Compose, use service name
+      - targets: ['voxbridge-api:8000']  # Docker Compose service name
+        labels:
+          service: 'voxbridge-api'
+          component: 'backend'
+    metrics_path: '/metrics'
+    scrape_interval: 5s
+
+  # Prometheus itself
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+

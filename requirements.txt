@@ -1,0 +1,46 @@
+# FastAPI and server
+fastapi==0.104.1
+uvicorn[standard]==0.24.0
+python-multipart==0.0.6
+
+# Metrics and monitoring
+prometheus-client==0.19.0
+
+# Audio processing
+pydub==0.25.1
+numpy==1.24.3
+scipy==1.11.4
+soundfile==0.12.1
+librosa==0.10.1
+
+# ASR - Whisper
+openai-whisper==20231117
+# Alternative: whisper-cpp-python or vosk (install separately)
+
+# LLM correction
+requests==2.31.0
+# For Ollama integration
+# For HuggingFace: transformers, torch (install based on needs)
+
+# TTS - Coqui TTS
+# TTS==0.22.0  # Uncomment when ready to use Coqui TTS
+# torch>=1.13.0  # Required for TTS
+
+# DSP - RNNoise
+# rnnoise-python or build from source (see dsp/README.md)
+
+# Utilities
+python-dotenv==1.0.0
+pydantic==2.5.0
+pydantic-settings==2.1.0
+
+# Evaluation
+jiwer==3.0.3  # For WER computation
+
+# UI
+streamlit==1.28.0  # For web UI
+
+# Lightweight TTS fallbacks
+pyttsx3==2.90
+gTTS==2.5.1
+

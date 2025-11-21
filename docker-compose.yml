@@ -1,0 +1,93 @@
+services:
+  # VoxBridge API Service
+  voxbridge-api:
+    build: .
+    container_name: voxbridge-api
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./test_audio:/app/test_audio:ro  # Read-only access to sample audio
+      - ./models:/app/models  # For model cache
+    environment:
+      - OLLAMA_BASE_URL=http://host.docker.internal:11434  # If Ollama runs on host
+      - LLM_MODEL=llama3.1:8b-instruct-q4_K_M
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+    restart: unless-stopped
+    networks:
+      - voxbridge-network
+    depends_on:
+      - prometheus
+    healthcheck:
+      test: ["CMD", "python", "-c", "import requests; requests.get('http://localhost:8000/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # Prometheus Metrics Collection
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: voxbridge-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+    restart: unless-stopped
+    networks:
+      - voxbridge-network
+
+  # Grafana Visualization
+  grafana:
+    image: grafana/grafana:latest
+    container_name: voxbridge-grafana
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/dashboard.json:/etc/grafana/provisioning/dashboards/dashboard.json
+      - ./monitoring/grafana/datasource.yml:/etc/grafana/provisioning/datasources/datasource.yml
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+    restart: unless-stopped
+    networks:
+      - voxbridge-network
+    depends_on:
+      - prometheus
+
+  # Streamlit UI
+  streamlit-ui:
+    build:
+      context: .
+      dockerfile: Dockerfile.streamlit
+    container_name: voxbridge-streamlit
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./streamlit_app.py:/app/streamlit_app.py:ro
+      - ./test_audio:/app/test_audio:ro
+    environment:
+      - VOXBRIDGE_API_URL=http://voxbridge-api:8000
+      - GRAFANA_URL=http://localhost:3000
+      - PROMETHEUS_URL=http://localhost:9090
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - OLLAMA_BASE_URL=http://host.docker.internal:11434
+      - DOCKER_CONTAINER=true
+    restart: unless-stopped
+    networks:
+      - voxbridge-network
+    depends_on:
+      - voxbridge-api
+
+volumes:
+  prometheus_data:
+  grafana_data:
+
+networks:
+  voxbridge-network:
+    driver: bridge
+
